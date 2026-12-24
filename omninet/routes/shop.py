@@ -6,13 +6,16 @@ import os
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from omninet.config import settings
 from omninet.database import get_db
+from omninet.game_version import VERSION_HEADER
 from omninet.models import PurchaseType
 from omninet.models.shop import CURRENCY_CONTRIBUTION_POINTS, SPECIAL_TYPE_BACKGROUND
+from omninet.routes.deps import GameClient
 from omninet.schemas.shop import (
     CosmeticDownloadResponse,
     CosmeticListItem,
@@ -26,6 +29,8 @@ from omninet.schemas.shop import (
     ModuleDownloadResponse,
     ModuleShopListItem,
     ModuleShopListResponse,
+    ModuleShopListVersionedItem,
+    ModuleShopListVersionedResponse,
     PurchaseRequest,
     PurchaseResponse,
     SpecialDownloadResponse,
@@ -35,6 +40,7 @@ from omninet.schemas.shop import (
     UserPurchasesResponse,
 )
 from omninet.services.backgrounds import background_flags, background_preview_paths
+from omninet.services.module import ModuleService
 from omninet.services.shop import get_shop_service
 
 router = APIRouter(prefix="/shop", tags=["shop"])
@@ -139,6 +145,8 @@ async def list_items(db: AsyncSession = Depends(get_db)):
 
 @router.get("/modules", response_model=ModuleShopListResponse)
 async def list_modules(
+    response: Response,
+    client: GameClient,
     category: str | None = None,
     device_key: str | None = Header(None, alias="X-Device-Key"),
     db: AsyncSession = Depends(get_db),
@@ -151,9 +159,17 @@ async def list_modules(
     are reported at 0 (the player can pick any one as their free first
     module).  This is the server's source of truth; the client just
     renders whatever ``price`` it receives.
+
+    Game versions: a client that sends none (Omnipet 1.0) gets the 1.0
+    listing, unchanged: only modules with a 1.0 version, at that version.
+    A client that sends ``X-Omnipet-Version`` (or ``?game_version=``) gets
+    every module, each at the newest version it can run, with
+    ``min_game_version``, ``compatible``, ``latest_version`` and
+    ``latest_min_game_version`` added (ModuleShopListVersionedResponse).
     """
+    response.headers["Vary"] = VERSION_HEADER
     shop_service = get_shop_service(db)
-    modules = await shop_service.list_modules(category=category)
+    modules = await shop_service.list_modules(category=category, client=client)
 
     fixed_price = settings.module_fixed_price
     effective_price = fixed_price
@@ -163,21 +179,51 @@ async def list_modules(
         if user and not await shop_service.user_has_any_module_purchase(user.id):
             effective_price = 0
 
-    items = [
-        ModuleShopListItem(
+    module_service = ModuleService(db)
+    if not client.versioned:
+        # The 1.0 view: each module under the name of its own 1.0 version
+        names = await module_service.legacy_names(modules)
+        items = [
+            ModuleShopListItem(
+                id=m.id,
+                name=names.get(m.id, m.name),
+                version=m.version,
+                description=m.description,
+                category=m.category.name if m.category else None,
+                price=effective_price,
+                owner_nickname=m.owner.nickname if m.owner else "Unknown",
+                is_official=m.is_official,
+            )
+            for m in modules
+        ]
+
+        return ModuleShopListResponse(modules=items, total=len(items))
+
+    resolutions = await module_service.resolve_many(modules, client)
+    versioned_items = []
+    for m in modules:
+        resolution = resolutions[m.id]
+        shown = resolution.shown
+        if shown is None:
+            continue  # nothing published to offer
+        versioned_items.append(ModuleShopListVersionedItem(
             id=m.id,
-            name=m.name,
-            version=m.version,
-            description=m.description,
+            name=shown.name,
+            version=shown.version,
+            description=shown.description,
             category=m.category.name if m.category else None,
             price=effective_price,
             owner_nickname=m.owner.nickname if m.owner else "Unknown",
             is_official=m.is_official,
-        )
-        for m in modules
-    ]
+            min_game_version=shown.min_game_version,
+            compatible=resolution.compatible,
+            latest_version=resolution.latest.version if resolution.latest else None,
+            latest_min_game_version=(resolution.latest.min_game_version
+                                     if resolution.latest else None),
+        ))
 
-    return ModuleShopListResponse(modules=items, total=len(items))
+    body = ModuleShopListVersionedResponse(modules=versioned_items, total=len(versioned_items))
+    return JSONResponse(content=jsonable_encoder(body), headers={"Vary": VERSION_HEADER})
 
 
 @router.get("/specials", response_model=SpecialListResponse)
@@ -640,10 +686,12 @@ async def download_item(
 @router.get("/download/module/{item_id}", response_model=ModuleDownloadResponse)
 async def download_module(
     item_id: uuid.UUID,
+    client: GameClient,
     device_key: str = Header(..., alias="X-Device-Key"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Download a purchased module."""
+    """Download a purchased module (the version the caller's game is
+    offered: Omnipet 1.0, which sends no version, the 1.0 version)."""
     shop_service = get_shop_service(db)
     user = await shop_service.get_user_by_device_key(device_key)
 
@@ -653,7 +701,7 @@ async def download_module(
             detail="Invalid or inactive device key",
         )
 
-    result = await shop_service.download_module(user, item_id)
+    result = await shop_service.download_module(user, item_id, client)
 
     if not result:
         raise HTTPException(
@@ -670,6 +718,7 @@ async def download_module(
 
 @router.post("/claim-free-module")
 async def claim_free_module(
+    client: GameClient,
     device_key: str = Header(..., alias="X-Device-Key"),
     db: AsyncSession = Depends(get_db),
 ):
@@ -700,7 +749,7 @@ async def claim_free_module(
         )
 
     # Try to grant free module
-    result = await shop_service.check_and_grant_free_module(user)
+    result = await shop_service.check_and_grant_free_module(user, client)
 
     if result:
         return FreeModuleCheckResponse(

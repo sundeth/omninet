@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from omninet.config import settings
 from omninet.models.logs import ActivityType
-from omninet.models.module import ModuleStatus
+from omninet.models.module import ModuleStatus, ModuleVersionStatus
 from omninet.routes.deps import AdminUser, DbSession
 from omninet.schemas.common import MessageResponse
 from omninet.services.logging import LoggingService
@@ -201,6 +201,39 @@ async def unban_module(
     await db.flush()
 
     return MessageResponse(message=f"Module {module.name} has been unbanned")
+
+
+async def _set_version_status(db, module_id: UUID, version: str,
+                              version_status: ModuleVersionStatus) -> MessageResponse:
+    success, message, _module = await ModuleService(db).set_version_status(
+        module_id, version, version_status)
+    if not success:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=message)
+    return MessageResponse(message=message)
+
+
+@router.post("/modules/{module_id}/versions/{version}/withdraw", response_model=MessageResponse)
+async def withdraw_module_version(
+    module_id: UUID,
+    version: str,
+    admin_user: AdminUser,
+    db: DbSession,
+):
+    """Withdraw one version of a module (admin only): every client falls
+    back to the newest other version its game can run, Omnipet 1.0 clients
+    included (their view loses the module if no 1.0 version is left)."""
+    return await _set_version_status(db, module_id, version, ModuleVersionStatus.WITHDRAWN)
+
+
+@router.post("/modules/{module_id}/versions/{version}/restore", response_model=MessageResponse)
+async def restore_module_version(
+    module_id: UUID,
+    version: str,
+    admin_user: AdminUser,
+    db: DbSession,
+):
+    """Publish a withdrawn version again (admin only)."""
+    return await _set_version_status(db, module_id, version, ModuleVersionStatus.PUBLISHED)
 
 
 @router.post("/seasons/update-statuses", response_model=MessageResponse)

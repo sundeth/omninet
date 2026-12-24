@@ -1,6 +1,7 @@
 """
 Email service for sending verification and notification emails.
 """
+import asyncio
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -157,3 +158,25 @@ class EmailService:
 
 # Singleton instance
 email_service = EmailService()
+
+# Sends still running (a task the loop holds only weakly must be kept).
+_background_sends: set[asyncio.Task] = set()
+
+
+def send_in_background(send) -> None:
+    """Run an email_service send without making the request wait for it.
+
+    The auth routes answered only once the SMTP exchange was over: seconds,
+    and more for a player far from the server, whose client gave up while the
+    code was still being sent (2026-10-31). Nothing used the result:
+    send_email reports a failure itself.
+    """
+    task = asyncio.get_running_loop().create_task(send)
+    _background_sends.add(task)
+    task.add_done_callback(_sent)
+
+
+def _sent(task: asyncio.Task) -> None:
+    _background_sends.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        print(f"[EMAIL ERROR] {task.exception()!r}")

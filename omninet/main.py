@@ -23,6 +23,7 @@ from omninet.routes import (
     seasons_router,
     shop_router,
     teams_router,
+    updates_router,
     users_router,
 )
 from omninet.services.cache import verification_cache
@@ -186,6 +187,7 @@ app.include_router(arena_router, prefix="/api/v1")
 app.include_router(shop_router, prefix="/api/v1")
 app.include_router(rewards_router, prefix="/api/v1")
 app.include_router(contributions_router, prefix="/api/v1")
+app.include_router(updates_router, prefix="/api/v1")
 # The Discord relay's API, only where its bot runs (a token is set)
 if settings.discord_bot_token:
     from omninet.routes.discord import router as discord_router

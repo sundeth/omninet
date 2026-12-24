@@ -45,10 +45,11 @@ def utcnow() -> datetime:
 
 def standing_key(team: GameTeam) -> tuple:
     """Sort key of a season's table: teams that fought first, then score,
-    wins and the earlier team.  Prize places follow this order."""
+    wins and the earlier team; the id settles an exact tie, so the table keeps
+    the final ranks' order.  Prize places follow this order."""
     fought = team.wins + team.losses + team.draws > 0
     created = team.created_at.timestamp() if team.created_at else 0.0
-    return (not fought, -team.score, -team.wins, created)
+    return (not fought, -team.score, -team.wins, created, str(team.id))
 
 
 def _end_date(ends_at: datetime) -> date:

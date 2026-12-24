@@ -5,17 +5,30 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
 
-from omninet.routes.deps import CurrentUser, DbSession
+from omninet.game_version import ClientVersion
+from omninet.routes.deps import CurrentUser, DbSession, GameClient
 from omninet.schemas.battle import (
     BattleHistoryListResponse,
     BattleHistoryResponse,
     BattleResponse,
     FindBattleResponse,
 )
-from omninet.services.battle import BattleService
+from omninet.services.battle import BattleService, battle_log_for_legacy_viewer
+from omninet.services.module import ModuleService
 from omninet.services.team import TeamService
 
 router = APIRouter(prefix="/battles", tags=["Battles"])
+
+
+async def _replayable_log(db, battle_log, viewer_side: str, client: ClientVersion):
+    """The battle log as the caller's game can replay it: an Omnipet 1.0
+    client (no game version sent) sees opponents from modules it cannot have
+    under one of its own modules (fallback art); anyone else the log as
+    stored.  The arena itself has no version limits."""
+    if client.versioned or not isinstance(battle_log, dict):
+        return battle_log
+    listed = await ModuleService(db).legacy_listing_names()
+    return battle_log_for_legacy_viewer(battle_log, viewer_side, listed)
 
 
 @router.get("/{battle_id}", response_model=BattleResponse)
@@ -23,6 +36,7 @@ async def get_battle(
     battle_id: UUID,
     current_user: CurrentUser,
     db: DbSession,
+    client: GameClient,
 ):
     """Get battle details by ID (including full battle log)."""
     battle_service = BattleService(db)
@@ -54,7 +68,9 @@ async def get_battle(
         team2_score_change=battle.team2_score_change,
         duration_seconds=battle.duration_seconds,
         fought_at=battle.fought_at,
-        battle_log=battle.battle_log,
+        battle_log=await _replayable_log(
+            db, battle.battle_log,
+            "attacker" if battle.team1.owner_id == current_user.id else "defender", client),
     )
 
 
@@ -118,6 +134,7 @@ async def find_battle(
     team_id: UUID,
     current_user: CurrentUser,
     db: DbSession,
+    client: GameClient,
 ):
     """Find and execute a battle for a team."""
     battle_service = BattleService(db)
@@ -147,7 +164,8 @@ async def find_battle(
             team2_score_change=battle.team2_score_change,
             duration_seconds=battle.duration_seconds,
             fought_at=battle.fought_at,
-            battle_log=battle.battle_log,
+            # The caller attacked: its team is the attacker.
+            battle_log=await _replayable_log(db, battle.battle_log, "attacker", client),
         ) if battle else None,
         daily_battles_remaining=remaining,
     )

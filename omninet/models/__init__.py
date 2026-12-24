@@ -4,7 +4,14 @@ Database models package.
 from omninet.models.battle import GameBattle, GamePet, GameTeam, Season, SeasonWinner
 from omninet.models.contribution import ContributionCredit
 from omninet.models.logs import ActivityLog
-from omninet.models.module import GameModule, ModuleCategory, ModuleContributor, ModuleStatus
+from omninet.models.module import (
+    GameModule,
+    ModuleCategory,
+    ModuleContributor,
+    ModuleStatus,
+    ModuleVersion,
+    ModuleVersionStatus,
+)
 from omninet.models.reward import RewardClaim
 from omninet.models.shop import (
     CosmeticType,
@@ -25,6 +32,8 @@ __all__ = [
     "ModuleCategory",
     "ModuleContributor",
     "ModuleStatus",
+    "ModuleVersion",
+    "ModuleVersionStatus",
     "GamePet",
     "GameTeam",
     "GameBattle",

@@ -108,6 +108,57 @@ class GameModule(Base):
         return f"<GameModule(name={self.name}, version={self.version})>"
 
 
+class ModuleVersionStatus(enum.Enum):
+    """Status of one published version of a module."""
+
+    PUBLISHED = "published"
+    WITHDRAWN = "withdrawn"
+
+
+class ModuleVersion(Base):
+    """One uploaded version of a module: its zip and the game it needs.
+
+    The ``game_modules`` row stays the 1.0 view: its version, file_name and
+    file_size are the newest version a 1.0 client can run (file_name NULL when
+    there is none).  Clients that send their game version are offered the
+    newest published row here whose ``min_game_version`` they satisfy.
+    """
+
+    __tablename__ = "module_versions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    module_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("game_modules.id", ondelete="CASCADE"), nullable=False
+    )
+    version: Mapped[str] = mapped_column(String(50), nullable=False)
+    # module.json's name and description at upload
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # None: no minimum (every 1.0 module)
+    min_game_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    status: Mapped[ModuleVersionStatus] = mapped_column(
+        Enum(ModuleVersionStatus, native_enum=False, length=20,
+             values_callable=lambda obj: [e.value for e in obj]),
+        default=ModuleVersionStatus.PUBLISHED,
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("module_id", "version", name="uq_module_versions_module_version"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<ModuleVersion(module_id={self.module_id}, version={self.version})>"
+
+
 class ModuleContributor(Base):
     """Users who can upload changes to a module (allowed by owner)."""
 

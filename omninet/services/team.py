@@ -37,12 +37,18 @@ def team_pets(team: GameTeam) -> list[GamePet]:
     return sorted(team.pets, key=lambda p: (p.extra_data or {}).get("slot", 0))
 
 
+#: Listings renamed in place: old name -> current name.
+RENAMED_MODULES = {"DMRV": "DMVR"}
+
+
 async def published_module_names(db: AsyncSession) -> set[str]:
     """Names of the modules published on Omninet: the only ones that may
     field Digimon in the arena (the runtime may carry others)."""
     result = await db.execute(
         select(GameModule.name).where(GameModule.status == ModuleStatus.PUBLISHED))
-    return {name for name in result.scalars().all() if name}
+    names = {name for name in result.scalars().all() if name}
+    # A client not yet updated still fields the module under its old name.
+    return names | {old for old, new in RENAMED_MODULES.items() if new in names}
 
 
 def _uid(upload: dict) -> str | None:

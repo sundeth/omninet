@@ -11,7 +11,7 @@ from omninet.models.logs import ActivityType
 from omninet.models.user import User
 from omninet.services.cache import verification_cache
 from omninet.services.device import DeviceService
-from omninet.services.email import email_service
+from omninet.services.email import email_service, send_in_background
 from omninet.services.logging import LoggingService
 from omninet.services.security import (
     generate_verification_code,
@@ -67,11 +67,11 @@ class AuthService:
         )
 
         # Send verification email
-        await email_service.send_verification_email(
+        send_in_background(email_service.send_verification_email(
             to_email=email,
             nickname=nickname,
             code=code,
-        )
+        ))
 
         # Log activity
         await self.logging_service.log_activity(
@@ -96,12 +96,14 @@ class AuthService:
         # Verify code
         valid, metadata = await verification_cache.verify_and_consume(email, code)
         if not valid:
-            return False, "Invalid or expired verification code", None
+            # Four values, as the route unpacks: three raised ValueError there
+            # and every wrong, expired or replaced code answered 500.
+            return False, "Invalid or expired verification code", None, None
 
         # Get user
         user = await self.user_service.get_by_email(email)
         if not user:
-            return False, "User not found", None
+            return False, "User not found", None, None
 
         # Mark as verified
         user = await self.user_service.verify_user(user)
@@ -114,10 +116,10 @@ class AuthService:
         )
 
         # Send welcome email
-        await email_service.send_welcome_email(
+        send_in_background(email_service.send_welcome_email(
             to_email=email,
             nickname=user.nickname,
-        )
+        ))
 
         # Log activity
         await self.logging_service.log_activity(
@@ -162,11 +164,11 @@ class AuthService:
         )
 
         # Send verification email
-        await email_service.send_verification_email(
+        send_in_background(email_service.send_verification_email(
             to_email=email,
             nickname=user.nickname,
             code=code,
-        )
+        ))
 
         return True, "Verification code sent to your email", user
 
@@ -184,12 +186,12 @@ class AuthService:
         # Verify code
         valid, metadata = await verification_cache.verify_and_consume(email, code)
         if not valid:
-            return False, "Invalid or expired verification code", None
+            return False, "Invalid or expired verification code", None, None
 
         # Get user
         user = await self.user_service.get_by_email(email)
         if not user:
-            return False, "User not found", None
+            return False, "User not found", None, None
 
         # Clear devices if requested
         if clear_devices:
@@ -249,7 +251,7 @@ class AuthService:
         # Validate pairing code
         user_id = await self.device_service.validate_pairing_code(code)
         if not user_id:
-            return False, "Invalid or expired pairing code", None
+            return False, "Invalid or expired pairing code", None, None
 
         # Create game device
         device = await self.device_service.create_device(
@@ -287,11 +289,11 @@ class AuthService:
         )
 
         # Send email
-        await email_service.send_verification_email(
+        send_in_background(email_service.send_verification_email(
             to_email=email,
             nickname=user.nickname,
             code=code,
-        )
+        ))
 
         return True, "Verification code resent"
 
@@ -315,11 +317,11 @@ class AuthService:
         )
 
         # Send email
-        await email_service.send_password_reset_email(
+        send_in_background(email_service.send_password_reset_email(
             to_email=email,
             nickname=user.nickname,
             code=code,
-        )
+        ))
 
         return True, "If the email exists, a reset code will be sent"
 

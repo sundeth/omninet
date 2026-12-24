@@ -136,6 +136,22 @@ class ModuleShopListResponse(BaseModel):
     total: int
 
 
+class ModuleShopListVersionedItem(ModuleShopListItem):
+    """A shop module for a client that sent its game version: ``version``
+    is the version chosen for it; ``compatible`` False when it can run none
+    (``version`` and ``min_game_version`` then name the newest version)."""
+    min_game_version: str | None = None
+    compatible: bool = True
+    latest_version: str | None = None
+    latest_min_game_version: str | None = None
+
+
+class ModuleShopListVersionedResponse(BaseModel):
+    """The shop's module listing for a client that sent its game version."""
+    modules: list[ModuleShopListVersionedItem]
+    total: int
+
+
 class ModuleDownloadResponse(BaseModel):
     """Response for downloading a purchased module."""
     id: uuid.UUID

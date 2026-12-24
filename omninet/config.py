@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     # File Storage
     modules_storage_path: str = "./storage/modules"
     logs_storage_path: str = "./storage/logs"
+    # Game updates (omninet/routes/updates.py): written by the owner's
+    # publish script, only read here.
+    updates_storage_path: str = "./storage/updates"
     # Shop sprite assets — root of the asset tree served by
     # ``GET /shop/{kind}/{id}/sprite``.  Sprites are looked up at
     # ``<shop_assets_base>/<kind_folder>/<sprite_name>`` where kind_folder
@@ -201,6 +204,11 @@ class Settings(BaseSettings):
         path = Path(self.modules_storage_path)
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @property
+    def updates_path(self) -> Path:
+        """Root of the game update files (never created here: only read)."""
+        return Path(self.updates_storage_path)
 
     @property
     def arena_path(self) -> Path:

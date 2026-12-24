@@ -9,6 +9,7 @@ attacker's daily allowance.  Every Digimon on both teams shares its team's
 outcome in its own record, which the game adds to the real pet when the
 season ends.
 """
+import copy
 import secrets
 from typing import Any
 from uuid import UUID
@@ -289,3 +290,46 @@ def _team_snapshot(team: GameTeam, entries: list[dict]) -> dict:
             for entry in entries
         ],
     }
+
+
+def battle_log_for_legacy_viewer(battle_log, viewer_side: str, listed_modules: set[str]):
+    """*battle_log* as an Omnipet 1.0 client can replay it.
+
+    1.0.1 loads the attack sprites of every opponent's module and stops the
+    replay (no message) when one is not installed; it cannot be patched.  So
+    an opponent pet whose module the 1.0 listing does not carry (a module
+    with no 1.0 version, or an old name) is shown under a module this viewer
+    certainly has: the module of one of its own pets in the battle (its team
+    was built from installed modules).  Only ``module`` changes: species,
+    power, attribute, stage, hp and attacks stay, so the replay plays the
+    same battle and only the art falls back.  The viewer's own side is never
+    touched (the game rebuilds it from its own module).
+
+    *viewer_side* is "attacker" or "defender".  Returns *battle_log* itself
+    when nothing needs changing, else a changed copy (the stored log is
+    never modified).
+    """
+    if viewer_side not in ("attacker", "defender") or not isinstance(battle_log, dict):
+        return battle_log
+    other_side = "defender" if viewer_side == "attacker" else "attacker"
+    theirs = battle_log.get(other_side)
+    if not isinstance(theirs, dict) or not isinstance(theirs.get("pets"), list):
+        return battle_log
+
+    def unknown(pet) -> bool:
+        return isinstance(pet, dict) and pet.get("module") not in listed_modules
+
+    if not any(unknown(pet) for pet in theirs["pets"]):
+        return battle_log
+    mine = battle_log.get(viewer_side)
+    own_modules = [pet.get("module") for pet in (mine or {}).get("pets") or []
+                   if isinstance(pet, dict) and pet.get("module")] if isinstance(mine, dict) else []
+    stand_in = next((m for m in own_modules if m in listed_modules),
+                    own_modules[0] if own_modules else None)
+    if stand_in is None:
+        return battle_log
+    log = copy.deepcopy(battle_log)
+    for pet in log[other_side]["pets"]:
+        if unknown(pet):
+            pet["module"] = stand_in
+    return log

@@ -5,11 +5,13 @@ import hashlib
 from io import BytesIO
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from omninet.models.module import ModuleStatus
-from omninet.routes.deps import CurrentUser, DbSession
+from omninet.game_version import VERSION_HEADER
+from omninet.models.module import GameModule, ModuleStatus
+from omninet.routes.deps import CurrentUser, DbSession, GameClient
 from omninet.schemas.common import MessageResponse, PaginatedResponse
 from omninet.schemas.module import (
     CategoryResponse,
@@ -17,13 +19,64 @@ from omninet.schemas.module import (
     ContributorResponse,
     ModuleContributorsResponse,
     ModuleListResponse,
+    ModuleListVersionedResponse,
+    ModulePublishedResponse,
     ModulePublishRequest,
     ModulePublishResponse,
+    ModulePublishVersionedResponse,
     ModuleResponse,
+    ModuleVersionedResponse,
+    ModuleVersionResponse,
 )
-from omninet.services.module import ModuleService
+from omninet.services.module import ModuleService, Resolution, read_module_zip
 
 router = APIRouter(prefix="/modules", tags=["Modules"])
+
+#: Answers that differ by the caller's game version say so to caches.
+VARY = {"Vary": VERSION_HEADER}
+
+
+def _category(module: GameModule) -> CategoryResponse | None:
+    return CategoryResponse(
+        id=module.category.id,
+        name=module.category.name,
+        description=module.category.description,
+        display_order=module.category.display_order,
+    ) if module.category else None
+
+
+def _version_fields(resolution: Resolution) -> dict:
+    """The fields a client that sent its game version gets on each module."""
+    shown, latest = resolution.shown, resolution.latest
+    return {
+        "min_game_version": shown.min_game_version if shown else None,
+        "compatible": resolution.compatible,
+        "latest_version": latest.version if latest else None,
+        "latest_min_game_version": latest.min_game_version if latest else None,
+    }
+
+
+def _versioned_module(module: GameModule, resolution: Resolution) -> ModuleVersionedResponse:
+    """ModuleResponse at the version chosen for the caller, plus its fields."""
+    shown = resolution.shown
+    return ModuleVersionedResponse(
+        id=module.id,
+        name=shown.name if shown else module.name,
+        version=shown.version if shown else module.version,
+        description=shown.description if shown else module.description,
+        category=_category(module),
+        status=module.status,
+        owner_nickname=module.owner.nickname if module.owner else "Unknown",
+        file_size=shown.file_size if shown else module.file_size,
+        download_count=module.download_count,
+        created_at=module.created_at,
+        updated_at=module.updated_at,
+        **_version_fields(resolution),
+    )
+
+
+def _versioned_json(body) -> JSONResponse:
+    return JSONResponse(content=jsonable_encoder(body), headers=VARY)
 
 
 @router.get("/categories", response_model=list[CategoryResponse])
@@ -47,13 +100,24 @@ async def list_categories(
 
 @router.get("", response_model=PaginatedResponse[ModuleListResponse])
 async def list_modules(
+    response: Response,
     db: DbSession,
+    client: GameClient,
     category_id: UUID | None = None,
     search: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
-    """List published modules with optional filters."""
+    """List published modules with optional filters.
+
+    A caller that sends no game version (Omnipet 1.0, Module Editor 1.0)
+    gets the 1.0 listing, unchanged: only modules with a 1.0 version, at
+    that version.  A caller that sends ``X-Omnipet-Version`` (or
+    ``?game_version=``) gets each module at the newest version its game can
+    run, with ``min_game_version``, ``compatible``, ``latest_version`` and
+    ``latest_min_game_version`` added (ModuleListVersionedResponse).
+    """
+    response.headers["Vary"] = VERSION_HEADER
     module_service = ModuleService(db)
     offset = (page - 1) * page_size
 
@@ -63,34 +127,67 @@ async def list_modules(
         search=search,
         limit=page_size,
         offset=offset,
+        client=client,
     )
 
-    items = [
-        ModuleListResponse(
+    if not client.versioned:
+        # The 1.0 view: each module under the name of its own 1.0 version
+        names = await module_service.legacy_names(modules)
+        items = [
+            ModuleListResponse(
+                id=m.id,
+                name=names.get(m.id, m.name),
+                version=m.version,
+                description=m.description,
+                category_name=m.category.name if m.category else None,
+                status=m.status,
+                owner_nickname=m.owner.nickname if m.owner else "Unknown",
+                download_count=m.download_count,
+                updated_at=m.updated_at,
+            )
+            for m in modules
+        ]
+
+        return PaginatedResponse.create(items, total, page, page_size)
+
+    resolutions = await module_service.resolve_many(modules, client)
+    versioned_items = []
+    for m in modules:
+        resolution = resolutions[m.id]
+        shown = resolution.shown
+        versioned_items.append(ModuleListVersionedResponse(
             id=m.id,
-            name=m.name,
-            version=m.version,
-            description=m.description,
+            name=shown.name if shown else m.name,
+            version=shown.version if shown else m.version,
+            description=shown.description if shown else m.description,
             category_name=m.category.name if m.category else None,
             status=m.status,
             owner_nickname=m.owner.nickname if m.owner else "Unknown",
             download_count=m.download_count,
             updated_at=m.updated_at,
-        )
-        for m in modules
-    ]
-
-    return PaginatedResponse.create(items, total, page, page_size)
+            **_version_fields(resolution),
+        ))
+    return _versioned_json(PaginatedResponse[ModuleListVersionedResponse].create(
+        versioned_items, total, page, page_size))
 
 
 @router.get("/mine", response_model=list[ModuleResponse])
 async def list_my_modules(
     current_user: CurrentUser,
     db: DbSession,
+    client: GameClient,
 ):
-    """List modules owned by or contributed to by the current user."""
+    """List modules owned by or contributed to by the current user.
+
+    A caller that sends its game version gets each at the version chosen
+    for it, with the version fields added (ModuleVersionedResponse).
+    """
     module_service = ModuleService(db)
     modules = await module_service.get_user_modules(current_user.id)
+
+    if client.versioned:
+        resolutions = await module_service.resolve_many(modules, client)
+        return _versioned_json([_versioned_module(m, resolutions[m.id]) for m in modules])
 
     return [
         ModuleResponse(
@@ -119,8 +216,13 @@ async def list_my_modules(
 async def get_module(
     module_id: UUID,
     db: DbSession,
+    client: GameClient,
 ):
-    """Get module details by ID."""
+    """Get module details by ID.
+
+    A caller that sends its game version gets the module at the version
+    chosen for it, with the version fields added (ModuleVersionedResponse).
+    """
     module_service = ModuleService(db)
     module = await module_service.get_by_id(module_id)
 
@@ -129,6 +231,9 @@ async def get_module(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Module not found",
         )
+
+    if client.versioned:
+        return _versioned_json(_versioned_module(module, await module_service.resolve(module, client)))
 
     return ModuleResponse(
         id=module.id,
@@ -155,8 +260,16 @@ async def check_publish_permission(
     data: ModulePublishRequest,
     current_user: CurrentUser,
     db: DbSession,
+    client: GameClient,
 ):
-    """Check if the user can publish a module with the given name."""
+    """Check if the user can publish a module with the given name.
+
+    A caller that sends its game version (Module Editor 1.1) also gets
+    ``min_game_version`` (the minimum it sent, as module.json has it),
+    ``server_floor`` (the lowest game the content needs by the server's
+    rules, from the ``battle_format`` it sent) and ``legacy_version`` (the
+    version Omnipet 1.0 players keep after this publish, or null).
+    """
     module_service = ModuleService(db)
     result = await module_service.check_publish_permission(
         user=current_user,
@@ -164,13 +277,19 @@ async def check_publish_permission(
         version=data.version,
     )
 
-    return ModulePublishResponse(**result)
+    if not client.versioned:
+        return ModulePublishResponse(**result)
+
+    outlook = await module_service.publish_outlook(
+        data.name, data.version, data.min_game_version, data.battle_format)
+    return _versioned_json(ModulePublishVersionedResponse(**result, **outlook))
 
 
 @router.post("/publish", response_model=ModuleResponse)
 async def publish_module(
     current_user: CurrentUser,
     db: DbSession,
+    client: GameClient,
     file: UploadFile = File(...),
     sha256: str | None = Form(None),
 ):
@@ -182,6 +301,13 @@ async def publish_module(
     hex SHA-256 of the uploaded bytes.  When present, it is verified before
     the module is stored so a corrupted transfer is rejected rather than
     published to players.
+
+    module.json's ``min_game_version`` is the oldest game that may run this
+    version; a zip asking for less than its content needs (battle.json
+    format 2: Omnipet 1.1.0) is refused.  Omnipet 1.0 players keep the
+    newest version that needs no newer game.  The answer describes the
+    version just published; a caller that sends its game version also gets
+    ``min_game_version``, ``server_floor`` and ``legacy_version``.
     """
     if not file.filename or not file.filename.endswith(".zip"):
         raise HTTPException(
@@ -224,14 +350,16 @@ async def publish_module(
             detail=message,
         )
 
+    published = module_service.last_publish
+
     # Reload module with relationships
     module = await module_service.get_by_id(module.id)
 
-    return ModuleResponse(
+    answer = dict(
         id=module.id,
-        name=module.name,
-        version=module.version,
-        description=module.description,
+        name=published.name if published else module.name,
+        version=published.version if published else module.version,
+        description=published.description if published else module.description,
         category=CategoryResponse(
             id=module.category.id,
             name=module.category.name,
@@ -240,11 +368,21 @@ async def publish_module(
         ) if module.category else None,
         status=module.status,
         owner_nickname=module.owner.nickname if module.owner else "Unknown",
-        file_size=module.file_size,
+        file_size=published.file_size if published else module.file_size,
         download_count=module.download_count,
         created_at=module.created_at,
         updated_at=module.updated_at,
     )
+    if not client.versioned:
+        return ModuleResponse(**answer)
+
+    meta = read_module_zip(content)
+    return _versioned_json(ModulePublishedResponse(
+        **answer,
+        min_game_version=published.min_game_version if published else None,
+        server_floor=meta.floor if meta else None,
+        legacy_version=module.version if module.file_name else None,
+    ))
 
 
 @router.post("/{module_id}/unpublish", response_model=MessageResponse)
@@ -270,10 +408,12 @@ async def unpublish_module(
 async def get_module_logo(
     module_id: UUID,
     db: DbSession,
+    client: GameClient,
 ):
-    """Get the logo.png sprite from a module's zip file."""
+    """Get the logo.png sprite from a module's zip file (the zip of the
+    version the caller is offered; Omnipet 1.0: the 1.0 version's)."""
     module_service = ModuleService(db)
-    data = await module_service.get_module_sprite(module_id, "logo.png")
+    data = await module_service.get_module_sprite(module_id, "logo.png", client)
 
     if data is None:
         raise HTTPException(
@@ -288,10 +428,11 @@ async def get_module_logo(
 async def get_module_icon(
     module_id: UUID,
     db: DbSession,
+    client: GameClient,
 ):
-    """Get the BattleIcon.png sprite from a module's zip file."""
+    """Get the BattleIcon.png sprite from a module's zip file (as the logo)."""
     module_service = ModuleService(db)
-    data = await module_service.get_module_sprite(module_id, "BattleIcon.png")
+    data = await module_service.get_module_sprite(module_id, "BattleIcon.png", client)
 
     if data is None:
         raise HTTPException(
@@ -306,10 +447,19 @@ async def get_module_icon(
 async def download_module(
     module_id: UUID,
     db: DbSession,
+    client: GameClient,
+    version: str | None = Query(None, description=(
+        "A published version to download instead; only one the caller's "
+        "game can run (else 404).")),
 ):
-    """Download a module's zip file."""
+    """Download a module's zip file.
+
+    Omnipet 1.0 (no game version sent) gets the 1.0 version, as always, and
+    404 for a module that has none.  A caller that sends its game version
+    gets the newest version it can run (404 when there is none).
+    """
     module_service = ModuleService(db)
-    result = await module_service.get_module_file(module_id)
+    result = await module_service.get_module_file(module_id, client, version)
 
     if not result:
         raise HTTPException(
@@ -327,8 +477,40 @@ async def download_module(
             # Explicit length so the client can render real download progress
             # (StreamingResponse doesn't set Content-Length on its own).
             "Content-Length": str(len(data)),
+            **VARY,
         },
     )
+
+
+@router.get("/{module_id}/versions", response_model=list[ModuleVersionResponse])
+async def list_module_versions(
+    module_id: UUID,
+    db: DbSession,
+):
+    """Every published or withdrawn version of a module, newest first, with
+    the game each needs (``min_game_version`` null: no minimum)."""
+    module_service = ModuleService(db)
+    module = await module_service.get_by_id(module_id)
+
+    if not module:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Module not found",
+        )
+
+    rows = await module_service.get_versions(module.id)
+    await module_service.fill_missing_hashes(rows)
+    return [
+        ModuleVersionResponse(
+            version=r.version,
+            min_game_version=r.min_game_version,
+            status=getattr(r.status, "value", r.status),
+            file_size=r.file_size or 0,
+            sha256=r.sha256,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
 
 
 @router.get("/{module_id}/contributors", response_model=ModuleContributorsResponse)

@@ -3,10 +3,11 @@ Dependency injection for API routes.
 """
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from omninet.database import get_db
+from omninet.game_version import VERSION_HEADER, ClientVersion
 from omninet.models.user import User
 from omninet.services.device import DeviceService
 
@@ -81,8 +82,23 @@ def get_client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+async def get_client_version(
+    x_omnipet_version: Annotated[str | None, Header(
+        description="The caller's Omnipet game version (Omnipet 1.1 and "
+                    "Module Editor 1.1 send it). None: an Omnipet 1.0 client.")] = None,
+    game_version: Annotated[str | None, Query(
+        description=f"The caller's game version, when it cannot send the "
+                    f"{VERSION_HEADER} header (the header wins).")] = None,
+) -> ClientVersion:
+    """The game version a request came from: the ``X-Omnipet-Version``
+    header, else the ``game_version`` query parameter.  No version, or one
+    that cannot be read, is a 1.0 client (``ClientVersion.versioned`` False)."""
+    return ClientVersion.from_request_values(x_omnipet_version, game_version)
+
+
 # Type aliases for common dependencies
 CurrentUser = Annotated[User, Depends(get_current_user)]
 OptionalUser = Annotated[User | None, Depends(get_current_user_optional)]
 AdminUser = Annotated[User, Depends(get_admin_user)]
 DbSession = Annotated[AsyncSession, Depends(get_db)]
+GameClient = Annotated[ClientVersion, Depends(get_client_version)]
