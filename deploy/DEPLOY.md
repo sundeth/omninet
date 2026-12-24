@@ -20,7 +20,7 @@ Watchtower (on Unraid, polls every 60s)
 
 | Branch    | Environment | Internal Port | Public URL                     | Database      |
 |-----------|-------------|---------------|--------------------------------|---------------|
-| `develop` | Staging     | 8000          | `https://omnipet.app.br/dev`   | `omnipet_dev` |
+| `develop` | Staging     | 8000          | `https://dev.omnipet.app.br`   | `omnipet_dev` |
 | `main`    | Production  | 8001          | `https://omnipet.app.br`       | `omnipet_prd` |
 
 **Infrastructure on Unraid:**
@@ -37,7 +37,7 @@ Watchtower (on Unraid, polls every 60s)
 | Public hostname         | Service                      |
 |-------------------------|------------------------------|
 | `omnipet.app.br`       | `http://localhost:8001`      |
-| `omnipet.app.br/dev/*` | `http://localhost:8000`      |
+| `dev.omnipet.app.br`   | `http://localhost:8000`      |
 
 > The staging app has `ROOT_PATH=/dev` set so FastAPI correctly handles the subpath.
 
