@@ -15,6 +15,7 @@ import posixpath
 import zipfile
 from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import exists, func, or_, select
@@ -792,8 +793,8 @@ class ModuleService:
         module_id: UUID,
         client: ClientVersion = LEGACY_CLIENT,
         version: str | None = None,
-    ) -> tuple[bytes, str] | None:
-        """Get module zip file data and filename.
+    ) -> tuple[Path, str] | None:
+        """Get the module zip's path and file name.
 
         Without *version*: the version *client* is offered (a 1.0 client the
         1.0 view, as always; None when the module has no version it can
@@ -817,11 +818,8 @@ class ModuleService:
             return None
 
         file_path = settings.modules_path / file_name
-        if not file_path.exists():
+        if not file_path.is_file():
             return None
-
-        with open(file_path, "rb") as f:
-            data = f.read()
 
         # Increment download count
         module.download_count += 1
@@ -835,7 +833,7 @@ class ModuleService:
             description=f"Module {module.name} downloaded",
         )
 
-        return data, file_name
+        return file_path, file_name
 
     async def list_modules(
         self,

@@ -598,6 +598,45 @@ def test_a_versioned_client_gets_the_newest_version_its_game_can_run(api, store)
     assert list(public["DMC"])[:len(LIST_1_0_FIELDS)] == LIST_1_0_FIELDS
 
 
+def test_a_download_leaves_in_blocks_with_the_database_let_go(api, store, monkeypatch):
+    """A zip sent line by line cost a minute of CPU for 95 MB, and the
+    counter's row stayed locked until the player had the whole file."""
+    from omninet.config import settings
+    production_1_0(api)
+    dmc = next(m for m in store.modules.values() if m.name == "DMC")
+    data = b"\n" * 200_000
+    (settings.modules_path / dmc.file_name).write_bytes(data)
+    events = []
+
+    async def commit():
+        events.append("commit")
+
+    async def send(message):
+        events.append(len(message.get("body", b"")))
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(store, "commit", commit)
+    path = f"/api/v1/modules/{dmc.id}/download"
+    asyncio.run(api.app({"type": "http", "method": "GET", "path": path, "raw_path": path.encode(),
+                         "query_string": b"", "headers": [], "scheme": "http", "http_version": "1.1",
+                         "server": ("test", 80), "client": ("test", 1), "root_path": "",
+                         "asgi": {"version": "3.0", "spec_version": "2.3"}}, receive, send))
+    assert events[0] == "commit" and sum(events[1:]) == len(data)
+    assert len(events) < 30
+
+
+def test_a_renamed_modules_page_names_it_as_the_listing_does(api, store):
+    production_1_0(api)
+    dmc = next(m for m in store.modules.values() if m.name == "DMC")
+    dmc.name = "DMNEW"                                  # renamed in place
+    publish_1_1(api)
+    listed = {e["id"]: e["name"] for e in api.get("/api/v1/modules?page_size=100").json()["items"]}
+    assert listed[str(dmc.id)] == "DMC"
+    assert api.get(f"/api/v1/modules/{dmc.id}").json()["name"] == "DMC"
+
+
 def test_downloads_follow_the_callers_game(api, store):
     production_1_0(api)
     publish_1_1(api)

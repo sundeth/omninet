@@ -2,12 +2,11 @@
 Module management routes.
 """
 import hashlib
-from io import BytesIO
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from omninet.game_version import VERSION_HEADER
 from omninet.models.module import GameModule, ModuleStatus
@@ -235,9 +234,10 @@ async def get_module(
     if client.versioned:
         return _versioned_json(_versioned_module(module, await module_service.resolve(module, client)))
 
+    names = await module_service.legacy_names([module])      # as the listing names it
     return ModuleResponse(
         id=module.id,
-        name=module.name,
+        name=names[module.id],
         version=module.version,
         description=module.description,
         category=CategoryResponse(
@@ -421,7 +421,7 @@ async def get_module_logo(
             detail="Module logo not found",
         )
 
-    return StreamingResponse(BytesIO(data), media_type="image/png")
+    return Response(data, media_type="image/png")
 
 
 @router.get("/{module_id}/icon")
@@ -440,7 +440,7 @@ async def get_module_icon(
             detail="Module battle icon not found",
         )
 
-    return StreamingResponse(BytesIO(data), media_type="image/png")
+    return Response(data, media_type="image/png")
 
 
 @router.get("/{module_id}/download")
@@ -467,18 +467,20 @@ async def download_module(
             detail="Module file not found",
         )
 
-    data, filename = result
+    path, filename = result
 
-    return StreamingResponse(
-        BytesIO(data),
+    # Now, not when the player has the whole file: until then the counter's
+    # row stays locked (the next download of this module waits for it) and
+    # one of the pool's 15 connections is taken.
+    await db.commit()
+
+    # From the disk, in 64 KB pieces and with its Content-Length (the game's
+    # progress bar).  Never StreamingResponse(BytesIO(...)): that sends a zip
+    # line by line, a minute of CPU for a 95 MB module.
+    return FileResponse(
+        path,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f"attachment; filename={filename}",
-            # Explicit length so the client can render real download progress
-            # (StreamingResponse doesn't set Content-Length on its own).
-            "Content-Length": str(len(data)),
-            **VARY,
-        },
+        headers={"Content-Disposition": f"attachment; filename={filename}", **VARY},
     )
 
 
