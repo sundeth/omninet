@@ -108,10 +108,24 @@ Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4
 | POST | `/check-publish` | Check publish permission |
 | POST | `/publish` | Publish/update module (upload zip) |
 | POST | `/{id}/unpublish` | Unpublish a module |
-| GET | `/{id}/download` | Download module zip |
+| GET | `/{id}/download` | Download module zip (`?version=` for one published version the game can run) |
+| GET | `/{id}/versions` | Every uploaded version, newest first: `version`, `min_game_version`, `status`, `file_size`, `sha256`, `created_at` |
 | GET | `/{id}/contributors` | List contributors |
 | POST | `/{id}/contributors` | Add contributor |
 | DELETE | `/{id}/contributors/{nickname}` | Remove contributor |
+
+Module versions: the game and the Module Editor 1.1 send `X-Omnipet-Version` (or `?game_version=`; the header wins). A call without a readable version is a 1.0 client and gets the 1.0 view, unchanged: each module's newest version that needs no more than Omnipet 1.0.1 (`game_modules`), and no module without one. A versioned call gets the newest published version its game can run, with `min_game_version`, `compatible`, `latest_version` and `latest_min_game_version` in the listings (`/shop/modules` too). Every upload is a row of `module_versions`; a zip whose battle.json is format 2 (journeys) must ask for Omnipet 1.1.0 or later in module.json `min_game_version`.
+
+### Game updates (`/api/v1/updates`)
+
+Public, read-only files from `UPDATES_STORAGE_PATH` (default `./storage/updates`), written by the owner's publish script. The game sends its version and build in `X-Omnipet-Version` and `X-Omnipet-Platform`.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/check` | `{"update": ...}`: the newest version for the caller's build, or null when it has it |
+| GET | `/files/{version}/{platform}.json` | One version's file list |
+| GET | `/blobs/{sha256}` | One file, by its hash |
+| GET | `/apk/Omnipet-{version}.apk` | The Android build |
 
 ### Teams (`/api/v1/teams`)
 
@@ -177,6 +191,8 @@ Contribution points are a balance apart from the coins (`users.contribution_poin
 | POST | `/users/{id}/coins` | Adjust user coins |
 | POST | `/modules/{id}/ban` | Ban module |
 | POST | `/modules/{id}/unban` | Unban module |
+| POST | `/modules/{id}/versions/{version}/withdraw` | Withdraw one module version (no longer offered) |
+| POST | `/modules/{id}/versions/{version}/restore` | Offer a withdrawn module version again |
 | POST | `/seasons/update-statuses` | Run the arena season clock once |
 | GET | `/logs` | Get activity logs |
 

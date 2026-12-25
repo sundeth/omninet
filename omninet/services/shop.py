@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from omninet.config import settings
+from omninet.game_version import LEGACY_CLIENT, ClientVersion
 from omninet.models import (
     CosmeticType,
     GameModule,
@@ -31,6 +32,7 @@ from omninet.models.shop import (
 )
 from omninet.services.backgrounds import background_flags, background_payload
 from omninet.services.contribution import ContributionService
+from omninet.services.module import ModuleService, offered_filter
 
 
 def special_on_sale(special: ShopSpecial, now: datetime | None = None) -> bool:
@@ -96,12 +98,19 @@ class ShopService:
         )
         return list(result.scalars().all())
 
-    async def list_modules(self, category: str | None = None) -> list[GameModule]:
-        """List all published modules, optionally filtered by category."""
+    async def list_modules(
+        self, category: str | None = None, client: ClientVersion = LEGACY_CLIENT
+    ) -> list[GameModule]:
+        """List all published modules, optionally filtered by category.
+
+        Only modules *client* is offered: a 1.0 client never sees a module
+        with no 1.0 version.
+        """
         query = (
             select(GameModule)
             .options(selectinload(GameModule.owner), selectinload(GameModule.category))
             .where(GameModule.status == ModuleStatus.PUBLISHED)
+            .where(offered_filter(client))
         )
 
         if category:
@@ -414,21 +423,31 @@ class ShopService:
         }
 
     async def download_module(
-        self, user: User, item_id: uuid.UUID
+        self, user: User, item_id: uuid.UUID, client: ClientVersion = LEGACY_CLIENT
     ) -> dict | None:
         """
-        Download a purchased module.
+        Download a purchased module: the version *client* is offered (a 1.0
+        client the 1.0 version, as always).
         Returns dict with id, name, version, file_data (base64).
         """
         if not await self.user_owns_item(user.id, item_id, PurchaseType.MODULE):
             return None
 
         module = await self.get_module(item_id)
-        if not module or not module.file_name:
+        if not module:
+            return None
+        name, version, file_name = module.name, module.version, module.file_name
+        if client.versioned:
+            chosen = (await ModuleService(self.db).resolve(module, client)).chosen
+            if chosen is None:
+                return None
+            name, version, file_name = chosen.name, chosen.version, chosen.file_name
+        if not file_name:
             return None
 
-        # Load module zip file
-        module_path = Path(settings.MODULES_STORAGE_PATH) / module.file_name
+        # Load module zip file (settings has no MODULES_STORAGE_PATH: the
+        # storage folder is settings.modules_path, as the other downloads use)
+        module_path = settings.modules_path / file_name
         if not module_path.exists():
             return None
 
@@ -437,8 +456,8 @@ class ShopService:
 
         return {
             "id": module.id,
-            "name": module.name,
-            "version": module.version,
+            "name": name,
+            "version": version,
             "file_data": file_data,
         }
 
@@ -459,10 +478,13 @@ class ShopService:
     # Free first module for new accounts
     # ========================================================================
 
-    async def get_first_official_module(self) -> GameModule | None:
+    async def get_first_official_module(
+        self, client: ClientVersion = LEGACY_CLIENT
+    ) -> GameModule | None:
         """
         Get the first available official module for new users.
-        Returns the first published official module sorted by name.
+        Returns the first published official module sorted by name that
+        *client* can run (a 1.0 client: one with a 1.0 version).
         """
         result = await self.db.execute(
             select(GameModule)
@@ -470,10 +492,14 @@ class ShopService:
                 GameModule.status == ModuleStatus.PUBLISHED,
                 GameModule.is_official.is_(True)
             )
+            .where(offered_filter(client))
             .order_by(GameModule.name)
-            .limit(1)
         )
-        return result.scalar_one_or_none()
+        modules = list(result.scalars().all())
+        if client.versioned:
+            resolutions = await ModuleService(self.db).resolve_many(modules, client)
+            modules = [m for m in modules if resolutions[m.id].compatible]
+        return modules[0] if modules else None
 
     async def user_has_any_purchases(self, user_id: uuid.UUID) -> bool:
         """Check if user has made any purchases."""
@@ -499,7 +525,7 @@ class ShopService:
         return result.scalar_one_or_none() is not None
 
     async def grant_free_first_module(
-        self, user: User
+        self, user: User, client: ClientVersion = LEGACY_CLIENT
     ) -> tuple[bool, str, uuid.UUID | None]:
         """
         Grant the first official module for free to a new user.
@@ -512,7 +538,7 @@ class ShopService:
             return False, "User already has purchases", None
 
         # Get first official module
-        official_module = await self.get_first_official_module()
+        official_module = await self.get_first_official_module(client)
         if not official_module:
             return False, "No official modules available", None
 
@@ -530,14 +556,14 @@ class ShopService:
         return True, f"Free module '{official_module.name}' granted", official_module.id
 
     async def check_and_grant_free_module(
-        self, user: User
+        self, user: User, client: ClientVersion = LEGACY_CLIENT
     ) -> dict | None:
         """
         Check if user is eligible for a free first module and grant it if so.
 
         Returns module info dict if granted, None otherwise.
         """
-        success, message, module_id = await self.grant_free_first_module(user)
+        success, message, module_id = await self.grant_free_first_module(user, client)
 
         if not success:
             return None
@@ -545,13 +571,19 @@ class ShopService:
         # Return module info for immediate download
         module = await self.get_module(module_id)
         if module:
-            return {
+            info = {
                 "id": str(module.id),
                 "name": module.name,
                 "version": module.version,
                 "description": module.description,
                 "message": message,
             }
+            if client.versioned:
+                chosen = (await ModuleService(self.db).resolve(module, client)).chosen
+                if chosen is not None:
+                    info.update(name=chosen.name, version=chosen.version,
+                                description=chosen.description)
+            return info
         return None
 
 

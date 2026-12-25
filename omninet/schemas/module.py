@@ -41,6 +41,10 @@ class ModulePublishRequest(BaseModel):
 
     name: str
     version: str
+    # Module Editor 1.1: what the module asks for and its battle.json format,
+    # so the answer can say which version 1.0 players keep.
+    min_game_version: str | None = None
+    battle_format: int | None = None
 
 
 class ModulePublishResponse(BaseModel):
@@ -51,6 +55,17 @@ class ModulePublishResponse(BaseModel):
     is_update: bool
     message: str
     module_id: UUID | None = None
+
+
+class ModulePublishVersionedResponse(ModulePublishResponse):
+    """check-publish for a client that sent its game version."""
+
+    # The minimum the module asks for (from the request: no zip is sent yet)
+    min_game_version: str | None = None
+    # The lowest game the content needs, by the server's rules
+    server_floor: str | None = None
+    # The version Omnipet 1.0 players keep after this publish (None: none)
+    legacy_version: str | None = None
 
 
 class ModuleResponse(BaseModel):
@@ -85,6 +100,49 @@ class ModuleListResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# For clients that send their game version (X-Omnipet-Version): the fields
+# below are added; a 1.0 client's answers never carry them.
+# ---------------------------------------------------------------------------
+
+class ModuleVersionedResponse(ModuleResponse):
+    """A module as a client that sent its game version sees it: ``version``
+    is the version chosen for that client."""
+
+    min_game_version: str | None = None
+    compatible: bool = True
+    latest_version: str | None = None
+    latest_min_game_version: str | None = None
+
+
+class ModuleListVersionedResponse(ModuleListResponse):
+    """A listing entry for a client that sent its game version."""
+
+    min_game_version: str | None = None
+    compatible: bool = True
+    latest_version: str | None = None
+    latest_min_game_version: str | None = None
+
+
+class ModulePublishedResponse(ModuleResponse):
+    """The publish answer for a client that sent its game version."""
+
+    min_game_version: str | None = None
+    server_floor: str | None = None
+    legacy_version: str | None = None
+
+
+class ModuleVersionResponse(BaseModel):
+    """One entry of GET /modules/{id}/versions."""
+
+    version: str
+    min_game_version: str | None = None
+    status: str
+    file_size: int
+    sha256: str | None = None
+    created_at: datetime
 
 
 class ContributorRequest(BaseModel):

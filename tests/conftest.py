@@ -23,6 +23,7 @@ os.environ["ENVIRONMENT"] = "dev"
 os.environ["SECRET_KEY"] = "test-secret"
 os.environ["ARENA_STORAGE_PATH"] = str(_TMP / "arena")
 os.environ["MODULES_STORAGE_PATH"] = str(_TMP / "modules")
+os.environ["UPDATES_STORAGE_PATH"] = str(_TMP / "updates")
 os.environ["ARENA_SEASON_LENGTH_HOURS"] = "1"
 os.environ["ARENA_SEASON_RESTRICTIONS"] = ""
 os.environ["ARENA_SEASON_CONFIG"] = ""

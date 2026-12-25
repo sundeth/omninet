@@ -19,7 +19,6 @@ from omninet.arena import bots, engine, rules
 from omninet.arena.runtime import ArenaRuntime, RuntimeUpdateError
 from omninet.config import settings
 from omninet.models.battle import GameTeam, SeasonWinner
-from omninet.models.module import GameModule, ModuleStatus
 from omninet.routes.deps import AdminUser, DbSession
 from omninet.routes.seasons import season_response, winner_response
 from omninet.schemas.battle import (
@@ -30,6 +29,7 @@ from omninet.schemas.battle import (
     SeasonWinnerResponse,
 )
 from omninet.services.device import DeviceService
+from omninet.services.module import ModuleService, arena_client_version
 from omninet.services.season import SeasonService
 from omninet.services.team import published_module_names
 
@@ -60,6 +60,10 @@ async def _status(db) -> dict:
         "teams": teams,
         "dummy_teams": dummies,
         "runtime": runtime.current(),
+        # The Omnipet version modules are queued for (the newest queued
+        # build's, else the live runtime's): a 1.1-only module version is
+        # queued only for a 1.1 runtime.
+        "runtime_game_version": runtime.game_version(),
         "pending_updates": runtime.pending(),
         "schedule": {
             "auto_seasons": settings.arena_auto_seasons,
@@ -74,19 +78,24 @@ async def _status(db) -> dict:
 
 
 async def _queue_published_modules(db) -> list[str]:
-    """Queue the current zip of every published module for the next rollover."""
-    result = await db.execute(
-        select(GameModule)
-        .where(GameModule.status == ModuleStatus.PUBLISHED)
-        .where(GameModule.file_name.is_not(None))
-    )
+    """Queue, for every published module, the newest version the arena
+    runtime's own game can run (a 1.0 runtime: the 1.0 version, as before;
+    a module with none waits for a newer runtime)."""
+    module_service = ModuleService(db)
+    modules = await module_service.list_published()
     runtime = ArenaRuntime()
+    runtime_client = await asyncio.to_thread(arena_client_version)
+    resolutions = await module_service.resolve_many(modules, runtime_client)
     queued = []
-    for module in result.scalars().all():
-        path = settings.modules_path / module.file_name
+    for module in modules:
+        chosen = resolutions[module.id].chosen
+        if chosen is None or not chosen.file_name:
+            continue
+        path = settings.modules_path / chosen.file_name
         if path.is_file():
-            await asyncio.to_thread(runtime.queue_module, module.name, path)
-            queued.append(module.name)
+            name = module.name if runtime_client.legacy_view else chosen.name
+            await asyncio.to_thread(runtime.queue_module, name, path)
+            queued.append(name)
     return queued
 
 

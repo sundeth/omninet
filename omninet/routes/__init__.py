@@ -11,6 +11,7 @@ from omninet.routes.rewards import router as rewards_router
 from omninet.routes.seasons import router as seasons_router
 from omninet.routes.shop import router as shop_router
 from omninet.routes.teams import router as teams_router
+from omninet.routes.updates import router as updates_router
 from omninet.routes.users import router as users_router
 
 __all__ = [
@@ -25,4 +26,5 @@ __all__ = [
     "shop_router",
     "rewards_router",
     "contributions_router",
+    "updates_router",
 ]

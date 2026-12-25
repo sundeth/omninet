@@ -33,6 +33,9 @@ from omninet.config import settings
 
 #: A file that marks an Omnipet build carrying this engine.
 ENGINE_MARKER = "src/battle/arena/engine.py"
+#: Where an Omnipet build writes its game version (``VERSION = "1.1.0"``).
+GAME_VERSION_FILE = "src/core/version.py"
+_VERSION_LINE = re.compile(r"""^VERSION\s*=\s*["']([^"'\n]*)["']""", re.MULTILINE)
 
 _MODULE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$")
 _MAX_MEMBER_BYTES = 64 * 1024 * 1024
@@ -111,6 +114,13 @@ def _omnipet_prefix(zf: zipfile.ZipFile) -> str:
     raise RuntimeUpdateError(f"Not an Omnipet build with the arena engine ({ENGINE_MARKER} missing)")
 
 
+def _game_version_in(text: str) -> str | None:
+    """``VERSION`` from the text of an Omnipet ``src/core/version.py`` (read,
+    never run)."""
+    match = _VERSION_LINE.search(text or "")
+    return match.group(1).strip() if match else None
+
+
 def _make_writable(path: Path) -> None:
     """Open *path* to every user, if this process owns it."""
     try:
@@ -173,6 +183,30 @@ class ArenaRuntime:
     def current_dir(self) -> Path | None:
         manifest = self.current()
         return self.dir_for(manifest["version"]) if manifest else None
+
+    def game_version(self) -> str | None:
+        """The Omnipet version the arena runs modules on from the next
+        rollover: the newest queued build's, else the live snapshot's (its
+        ``src/core/version.py``).  None when neither can be read."""
+        builds = sorted(self.updates_dir.glob("omnipet*.zip"), key=lambda p: p.stat().st_mtime)
+        if builds:
+            try:
+                with zipfile.ZipFile(builds[-1]) as zf:
+                    prefix = _omnipet_prefix(zf)
+                    with zf.open(prefix + GAME_VERSION_FILE) as f:
+                        found = _game_version_in(f.read().decode("utf-8", "replace"))
+                if found:
+                    return found
+            except (KeyError, OSError, zipfile.BadZipFile, RuntimeUpdateError):
+                pass  # a build that cannot be read is rejected at the rollover
+        live = self.current_dir()
+        if live is None:
+            return None
+        try:
+            text = (live / GAME_VERSION_FILE).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return _game_version_in(text)
 
     # -- the drop folder --------------------------------------------------
 
